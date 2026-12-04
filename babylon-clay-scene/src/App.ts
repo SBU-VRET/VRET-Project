@@ -5,6 +5,12 @@ import { SceneLoader } from "@babylonjs/core/Loading/sceneLoader";
 import { ImportMeshAsync } from "@babylonjs/core/Loading/sceneLoader";
 import { HavokPlugin } from "@babylonjs/core/Physics/v2/Plugins/havokPlugin";
 import { WebXRState } from "@babylonjs/core/XR/webXRTypes";
+import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
+import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { Ray } from "@babylonjs/core/Culling/ray";
 
 import HavokPhysics from "@babylonjs/havok";
 
@@ -159,10 +165,20 @@ export class App {
 			return;
 		}
 
+		// Which base environment to load. Default: the Clay Ave scene exported from the
+		// Unreal project (public/scene/unreal/clay_ave.glb). Add ?env=legacy to the URL
+		// to load the previous base scene (public/scene/example.babylon) instead.
+		const envMode = new URLSearchParams(window.location.search).get('env') === 'legacy' ? 'legacy' : 'unreal';
+
 		try {
-			console.log('[App] Loading babylon scene...');
-			SceneLoader.ForceFullSceneLoadingForIncremental = true;
-			await SceneLoader.AppendAsync(`${import.meta.env.BASE_URL}scene/`, "example.babylon", this.scene);
+			if (envMode === 'legacy') {
+				console.log('[App] Loading babylon scene (legacy base)...');
+				SceneLoader.ForceFullSceneLoadingForIncremental = true;
+				await SceneLoader.AppendAsync(`${import.meta.env.BASE_URL}scene/`, "example.babylon", this.scene);
+			} else {
+				console.log('[App] Loading Unreal Clay Ave scene...');
+				await this._loadUnrealEnvironment();
+			}
 			await this.scene.whenReadyAsync();
 			console.log('[App] Scene loaded');
 		} catch (e) {
@@ -228,12 +244,16 @@ export class App {
 			console.error('[App] Avatar setup failed:', e);
 		}
 
-		try {
-			console.log('[App] Loading environment objects...');
-			await this._loadEnvironmentObjects(`${import.meta.env.BASE_URL}environment.json`);
-			console.log('[App] Environment objects loaded');
-		} catch (e) {
-			console.error('[App] Environment object loading failed:', e);
+		// environment.json props (e.g. the police car) were placed for the legacy base;
+		// the Unreal scene already contains its own cars, so only load them there.
+		if (envMode === 'legacy') {
+			try {
+				console.log('[App] Loading environment objects...');
+				await this._loadEnvironmentObjects(`${import.meta.env.BASE_URL}environment.json`);
+				console.log('[App] Environment objects loaded');
+			} catch (e) {
+				console.error('[App] Environment object loading failed:', e);
+			}
 		}
 
 		console.log('[App] Initializing WebXR...');
@@ -317,6 +337,68 @@ export class App {
 	}
 
 	/** Start the desktop camera face-on to an avatar, at roughly conversation distance. */
+	/**
+	 * Loads the Clay Ave scene exported from the Unreal project as one .glb
+	 * (Lvl_FirstPerson, File > Export All) and sets up what example.babylon used to
+	 * provide: camera, lighting and sky lighting.
+	 *
+	 * Placement: the export is in meters, and this scene uses 175 units per meter
+	 * (avatars are 1.73 m models at scaling 175), so the whole export is scaled ×175.
+	 * Unreal's PlayerStart sits at the export's origin, so that origin goes where the
+	 * avatars stand; the ground is then found with a downward ray and moved to the
+	 * avatars' foot height.
+	 */
+	private async _loadUnrealEnvironment(): Promise<void> {
+		if (!this.scene) return;
+		const UNITS_PER_METER = 175;
+		const AVATAR_AREA = new Vector3(5150, 0, -500); // midpoint of the two avatars
+		const AVATAR_FOOT_Y = 5.5;
+
+		// Camera: same settings as example.babylon's UniversalCamera.
+		const camera = new UniversalCamera('camera', new Vector3(4700, 160, -350), this.scene);
+		camera.speed = 500;
+		camera.minZ = 1;
+		camera.maxZ = 1000000;
+		camera.fov = 0.8;
+		this.scene.activeCamera = camera;
+
+		// Lighting: the old scene's sky lighting (country.env) plus a sun and fill light.
+		this.scene.environmentTexture = CubeTexture.CreateFromPrefilteredData(
+			`${import.meta.env.BASE_URL}scene/assets/country.env`, this.scene);
+		this.scene.clearColor = new Color4(0.2, 0.2, 0.3, 1);
+		const sun = new DirectionalLight('sun', new Vector3(-1, -2, -1), this.scene);
+		sun.intensity = 3;
+		const fill = new HemisphericLight('fill', new Vector3(0, 1, 0), this.scene);
+		fill.intensity = 0.4;
+
+		const result = await ImportMeshAsync(`${import.meta.env.BASE_URL}scene/unreal/clay_ave.glb`, this.scene);
+		// Unreal's exported lights don't translate (units/brightness differ); use ours instead.
+		result.lights.forEach((l) => l.dispose());
+
+		const root = result.meshes[0]; // glTF loader's __root__ (already carries the handedness flip)
+		root.name = 'clay_ave_unreal';
+		root.scaling.scaleInPlace(UNITS_PER_METER);
+		root.position.copyFrom(AVATAR_AREA);
+		root.computeWorldMatrix(true);
+		result.meshes.forEach((m) => m.computeWorldMatrix(true));
+
+		// Snap the ground under the avatars to their foot height.
+		const envMeshes = new Set(result.meshes);
+		const hit = this.scene.pickWithRay(
+			new Ray(new Vector3(AVATAR_AREA.x, 1e5, AVATAR_AREA.z), new Vector3(0, -1, 0), 2e5),
+			(m) => envMeshes.has(m as any) && m.isVisible && m.getTotalVertices() > 0);
+		if (hit?.hit && hit.pickedPoint) {
+			root.position.y += AVATAR_FOOT_Y - hit.pickedPoint.y;
+			console.log(`[App] Unreal scene ground at avatars: ${hit.pickedPoint.y.toFixed(1)} → moved to ${AVATAR_FOOT_Y}`);
+		} else {
+			console.warn('[App] No ground found under the avatars in the Unreal scene; left at its export height');
+		}
+
+		// The scene is static: freeze world matrices so 7k+ nodes aren't recomputed every frame.
+		result.meshes.forEach((m) => { m.computeWorldMatrix(true); m.freezeWorldMatrix(); });
+		console.log(`[App] Unreal scene: ${result.meshes.length} meshes, ${result.lights.length} lights removed`);
+	}
+
 	private _frameCameraOnFace(target: any) {
 		const camera = this.scene?.activeCamera as any;
 		const { headBone, leftEyeBone, rightEyeBone } = target ?? {};
