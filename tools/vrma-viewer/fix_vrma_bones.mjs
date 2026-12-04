@@ -10,9 +10,12 @@
 //     RightShoulder node, rightLowerArm → RightArm, rightHand → RightForeArm…), so
 //     the right arm is driven by the wrong joints and looks stuck/odd.
 // The joint NAMES in every file are the standard CMU BVH ones, so this rebuilds the
-// map from names. It also folds CMU's extra mid-neck joint (Neck1) into the VRM neck
-// (neck = Neck × Neck1), since VRM has no bone for it and dropping it loses head motion.
-// Only the JSON map and the Neck rotation samples change; nothing else in the file.
+// map from names (neck = Neck, head = Head). CMU's extra mid-neck joint (Neck1) is left
+// out: its rotation carries a large per-subject offset (~35–50° on some subjects) that the
+// original conversion never normalized, so including it bent heads unnaturally far.
+// Neck × Head alone gives a natural 8–15° typical head-on-chest angle.
+// Only the JSON map changes; nothing else in the file. (An earlier version of this script
+// folded Neck1 into neck; clips it touched are restored by undoing that multiply.)
 // (A rest-pose correction for CMU's splayed legs was tried and dropped: the VRM loader
 // already retargets against the clip's own rest pose, so correcting it again doubled it.)
 
@@ -64,15 +67,40 @@ function qmul(ax, ay, az, aw, bx, by, bz, bw) {
           aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
 }
 
+function unfoldNeck1(json, binChunk, write) {
+  const anim = json.animations[0];
+  const idx = (n) => json.nodes.findIndex((x) => x.name === n);
+  const rotCh = (n) => anim.channels.find((c) => c.target.path === 'rotation' && c.target.node === idx(n));
+  const cN = rotCh('Neck'), cN1 = rotCh('Neck1');
+  if (!cN || !cN1) return;
+  const aN = json.accessors[anim.samplers[cN.sampler].output], aN1 = json.accessors[anim.samplers[cN1.sampler].output];
+  const off = (acc) => 8 + (json.bufferViews[acc.bufferView].byteOffset || 0) + (acc.byteOffset || 0); // +8 = BIN chunk header
+  const oN = off(aN), oN1 = off(aN1);
+  for (let i = 0; i < aN.count; i++) {
+    const a = [0, 1, 2, 3].map((k) => binChunk.readFloatLE(oN + (i * 4 + k) * 4));
+    const b = [0, 1, 2, 3].map((k) => binChunk.readFloatLE(oN1 + (i * 4 + k) * 4));
+    const q = qmul(...a, -b[0], -b[1], -b[2], b[3]);
+    if (write) q.forEach((v, k) => binChunk.writeFloatLE(v, oN + (i * 4 + k) * 4));
+  }
+}
+
 const files = readdirSync(SRC).filter((f) => f.endsWith('.vrma')).sort();
 if (!CHECK) mkdirSync(OUT, { recursive: true });
-let changed = 0, rightArm = 0, neckFolded = 0, already = 0;
+let changed = 0, rightArm = 0, unfolded = 0, already = 0;
 for (const f of files) {
   const buf = readFileSync(join(SRC, f));
   const { json, binChunk } = parse(buf);
   const ext = json.extensions?.VRMC_vrm_animation;
   if (!ext) continue;
-  if (ext.extras?.boneMapFixed) { already++; if (!CHECK && OUT !== SRC) writeFileSync(join(OUT, f), buf); continue; }
+  if (ext.extras?.boneMapFixed) {
+    if (ext.extras.neck1FoldedIntoNeck) { // undo the earlier Neck × Neck1 fold: Neck = stored × Neck1⁻¹
+      unfoldNeck1(json, binChunk, !CHECK);
+      delete ext.extras.neck1FoldedIntoNeck;
+      unfolded++; changed++;
+      if (!CHECK) writeFileSync(join(OUT, f), build(json, binChunk));
+    } else { already++; if (!CHECK && OUT !== SRC) writeFileSync(join(OUT, f), buf); }
+    continue;
+  }
   const byName = new Map(json.nodes.map((n, i) => [n.name, i]));
   const table = { ...COMMON, ...(byName.has('LowerBack') ? SPINE_B : SPINE_A) };
   const humanBones = {};
@@ -81,33 +109,10 @@ for (const f of files) {
   const old = ext.humanoid.humanBones;
   if (old.rightUpperArm?.node !== humanBones.rightUpperArm?.node) rightArm++;
 
-  // Fold Neck1 into Neck: overwrite Neck's rotation samples with Neck × Neck1.
-  const anim = json.animations[0];
-  const rotCh = (nodeName) => anim.channels.find((c) => c.target.path === 'rotation' && c.target.node === byName.get(nodeName));
-  const cN = rotCh('Neck'), cN1 = rotCh('Neck1');
-  let folded = false;
-  if (cN && cN1) {
-    const sN = anim.samplers[cN.sampler], sN1 = anim.samplers[cN1.sampler];
-    const aN = json.accessors[sN.output], aN1 = json.accessors[sN1.output];
-    if (aN.count === aN1.count && json.accessors[sN.input].count === json.accessors[sN1.input].count) {
-      const off = (acc) => 8 + (json.bufferViews[acc.bufferView].byteOffset || 0) + (acc.byteOffset || 0); // +8 = BIN chunk header
-      const oN = off(aN), oN1 = off(aN1);
-      const q = new Float32Array(aN.count * 4);
-      for (let i = 0; i < aN.count; i++) {
-        const a = [0, 1, 2, 3].map((k) => binChunk.readFloatLE(oN + (i * 4 + k) * 4));
-        const b = [0, 1, 2, 3].map((k) => binChunk.readFloatLE(oN1 + (i * 4 + k) * 4));
-        q.set(qmul(...a, ...b), i * 4);
-      }
-      if (!CHECK) for (let i = 0; i < q.length; i++) binChunk.writeFloatLE(q[i], oN + i * 4);
-      delete aN.min; delete aN.max; // stale after rewrite; optional in glTF
-      folded = true; neckFolded++;
-    }
-  }
-
   ext.humanoid.humanBones = humanBones;
-  ext.extras = { ...(ext.extras || {}), boneMapFixed: true, neck1FoldedIntoNeck: folded };
+  ext.extras = { ...(ext.extras || {}), boneMapFixed: true };
   changed++;
   if (!CHECK) writeFileSync(join(OUT, f), build(json, binChunk));
 }
-console.log(`${CHECK ? '[check] would fix' : 'Fixed'} ${changed} clips (${rightArm} had the shifted right arm; Neck1 folded into neck in ${neckFolded}).` +
+console.log(`${CHECK ? '[check] would fix' : 'Fixed'} ${changed} clips (${rightArm} had the shifted right arm; Neck1 fold undone in ${unfolded}).` +
   (already ? ` ${already} were already fixed.` : ''));

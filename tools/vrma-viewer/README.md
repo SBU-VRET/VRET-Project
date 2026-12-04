@@ -16,7 +16,7 @@ The old batch conversion wrote a broken bone map into every clip:
 - The head pointed at an empty joint, so the head never moved.
 - In 408 clips the right arm was shifted one joint up, so the shoulder drove the upper arm, and so on, and the arm looked stuck.
 
-The script rebuilds the map from the CMU joint names, which are correct in every file, and folds CMU's extra neck joint into the VRM neck. It's safe to run twice: already-fixed clips are skipped. The originals in the old repo and on GitHub are still broken.
+The script rebuilds the map from the CMU joint names, which are correct in every file, and maps neck to CMU's `Neck` and head to `Head`. It leaves out CMU's extra mid-neck joint (`Neck1`), which carries a large uncorrected offset on some subjects; an earlier version folded it in and bent heads unnaturally far, and re-running the script undoes that. It's safe to run twice: already-fixed clips are skipped. The originals in the old repo and on GitHub are still broken.
 
 You need Node 22+. There is nothing to `npm install`. Babylon.js and the VRM loader come from a CDN, so the viewer needs internet.
 
@@ -69,16 +69,17 @@ PNGs go to `sheets/` (gitignored). They're fast to skim yourself, and Claude can
 
 ## First pass (11/19, from the contact sheets on Black_F_1_Busi)
 
-Reviewed before the bone-map repair, then rechecked: the head now moves in all of these, and `77_02` changed verdict.
+Reviewed before the bone-map repair, then rechecked 11/20 after the neck fix. Heads now move naturally.
+
+**Duplicates:** CMU published some captures under two subject numbers (e.g. subjects 77 and 139, 78 and 102). `review_vrma.mjs` marks 367 clips as `duplicateOf` another, leaving about 2,180 unique motions. `77_02` and `139_02` are the same motion.
 
 | Clip | CMU label | Verdict |
 |---|---|---|
-| `139_02` | Shifting Weight | **Best idle so far.** Relaxed, arms at sides, very subtle sway, stays in place. |
+| `77_02` (= `139_02`) | standing / Shifting Weight | **Best idle so far.** Relaxed, upright, arms at sides, subtle sway, stays in place. Same motion under two ids. |
 | `113_21` | Standing Still | **Good, livelier idle.** Relaxed stance, head tilts and looks down, small hand fidgets. |
 | `113_16` | Shrug | Usable as a short idle variation (5.8s). Mostly a head tilt, subtle. |
 | `111_28` | Standing still | Maybe. Cycles through hands-on-hips and hands-clasped poses. Reads as "impatient", which might suit a bystander. |
 | `18_08`, `19_08` | conversation, explain with hand gestures | Not idles, but **candidates for body motion while speaking** (19_08 gestures throughout; 18_08 mostly still with one big gesture). |
-| `77_02` | standing | **Good plain standing idle** after the bone-map repair. Before the fix it looked like a reject: its right arm was one of the 408 shifted ones and stuck out stiffly. |
 | `140_06`, `140_07` | Idle | Reject. Crouched sports "ready" stance, despite the label. |
 | `137_28`, `137_41`, `141_20` | Normal Wait / Strong Man Wait / Waiting | Reject for a static idle. They walk around, turn and sway. |
 

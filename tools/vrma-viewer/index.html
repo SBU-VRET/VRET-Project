@@ -108,7 +108,7 @@ const models = await get('api/models', ['models/Black/Black_F_1_Busi.vrm']);
 let verdicts = SHEET ? {} : await get('api/verdicts', {});
 
 // ── Sidebar ──────────────────────────────────────────────────────────────────
-const cats = ['idle candidate', 'other', 'sit/crouch', 'static', 'locomotion'].filter((c) => clips.some((x) => x.category === c));
+const cats = ['idle candidate', 'other', 'sit/crouch', 'static', 'locomotion', 'duplicate'].filter((c) => clips.some((x) => x.category === c));
 $('cat').innerHTML = (cats.length ? cats.map((c) => `<option>${c}</option>`).join('') : '') + '<option value="">all categories</option>';
 $('model').innerHTML = models.map((m) => `<option>${m}</option>`).join('');
 const saved = (() => { try { return JSON.parse(localStorage.getItem('vrmaViewer') || '{}'); } catch { return {}; } })();
@@ -235,7 +235,8 @@ function showInfo() {
   $('stats').textContent = c.duration == null ? '' :
     `${c.category} · idle score ${c.idleScore} · ${c.duration}s · activity ${c.activity}°/s (arms ${c.arms}, legs ${c.legs}, torso ${c.torso})\n` +
     `drift ${c.travel} legs · hips height ${c.hipsHeight} · knee bend ${c.knee}° · turn ${c.turn}° · loop seam ${c.seam}°` +
-    (c.flags?.length ? `\nflags: ${c.flags.join(', ')}` : '');
+    (c.flags?.length ? `\nflags: ${c.flags.join(', ')}` : '') +
+    (c.duplicateOf ? `\nsame motion as ${c.duplicateOf} (CMU published this capture twice)` : '');
   document.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', v?.v === b.dataset.v));
   $('note').value = v?.note || '';
   history.replaceState(null, '', `?clip=${clipId}`);

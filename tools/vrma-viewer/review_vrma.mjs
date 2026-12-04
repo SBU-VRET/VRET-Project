@@ -9,6 +9,7 @@
 
 import { readFileSync, readdirSync, writeFileSync, existsSync } from 'fs';
 import { join, basename, dirname } from 'path';
+import { createHash } from 'crypto';
 import { fileURLToPath } from 'url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -87,6 +88,16 @@ function analyse(file) {
   const nodeToBone = new Map(Object.entries(hb).map(([b, v]) => [v.node, b]));
   const anim = json.animations?.[0];
   if (!anim) return { error: 'no animation' };
+  // Fingerprint of the rotation data: CMU published some captures under two subject numbers.
+  const hash = createHash('md5');
+  for (const ch of anim.channels) {
+    if (ch.target.path !== 'rotation') continue;
+    const acc = json.accessors[anim.samplers[ch.sampler].output];
+    const bv = json.bufferViews[acc.bufferView];
+    const o = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+    hash.update(json.nodes[ch.target.node].name); hash.update(bin.subarray(o, o + acc.count * 16));
+  }
+  const motionHash = hash.digest('hex');
 
   // Leg length from rest translations (upperLeg→lowerLeg→foot).
   const nt = (b) => (hb[b] ? json.nodes[hb[b].node].translation || [0, 0, 0] : [0, 0, 0]);
@@ -197,6 +208,7 @@ function analyse(file) {
     legSpread: Math.round(spread(GROUPS.legs)),
     seam: Math.round(seam),                      // first-vs-last pose difference, deg
     seamMove: +seamMove.toFixed(2),
+    motionHash,
   };
 }
 
@@ -244,7 +256,7 @@ const descs = new Map();
 if (existsSync(descPath))
   for (const e of JSON.parse(readFileSync(descPath, 'utf8'))) descs.set(basename(e.url), e.description);
 
-const files = readdirSync(DIR).filter((f) => f.endsWith('.vrma')).sort();
+const files = readdirSync(DIR).filter((f) => f.endsWith('.vrma')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 const results = [];
 let i = 0;
 for (const f of files) {
@@ -260,11 +272,21 @@ for (const f of files) {
   }
   if (i % 250 === 0) process.stderr.write(`  ${i}/${files.length}\n`);
 }
+// Mark CMU's duplicate captures: same motion under another subject number. The first id (by
+// subject/trial order) is the original; the rest get duplicateOf and drop out of 'idle candidate'.
+const firstByHash = new Map();
+for (const r of results) {
+  if (!r.motionHash) continue;
+  const first = firstByHash.get(r.motionHash);
+  if (first) { r.duplicateOf = first; if (r.category === 'idle candidate') r.category = 'duplicate'; }
+  else firstByHash.set(r.motionHash, r.id);
+  delete r.motionHash;
+}
 results.sort((a, b) => (a.idleScore ?? 1e9) - (b.idleScore ?? 1e9));
 writeFileSync(OUT, JSON.stringify(results, null, 1));
 
 const cols = ['id', 'description', 'category', 'idleScore', 'duration', 'travel', 'path', 'hipsHeight', 'hipsYRange',
-  'turn', 'knee', 'activity', 'arms', 'legs', 'torso', 'armSpread', 'legSpread', 'seam', 'seamMove', 'flags', 'error'];
+  'duplicateOf', 'turn', 'knee', 'activity', 'arms', 'legs', 'torso', 'armSpread', 'legSpread', 'seam', 'seamMove', 'flags', 'error'];
 const esc = (v) => (v === undefined || v === null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
 writeFileSync(OUT.replace(/\.json$/, '.csv'),
   [cols.join(','), ...results.map((r) => cols.map((c) => esc(Array.isArray(r[c]) ? r[c].join('; ') : r[c])).join(','))].join('\n'));
@@ -273,5 +295,5 @@ const counts = {};
 for (const r of results) counts[r.category || 'error'] = (counts[r.category || 'error'] || 0) + 1;
 console.log(`Reviewed ${results.length} clips →`, counts);
 console.log('Top 15 idle candidates:');
-for (const r of results.slice(0, 15))
+for (const r of results.filter((x) => x.category === 'idle candidate').slice(0, 15))
   console.log(`  ${r.id.padEnd(8)} score ${String(r.idleScore).padStart(5)}  ${r.duration}s  act ${r.activity}°/s  seam ${r.seam}°  ${r.description}`);
